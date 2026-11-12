@@ -40,7 +40,8 @@ def format_progress(before: Progress, after: Progress, status: str) -> str:
         estimate = "пока нельзя оценить: за этот проход нет новых результатов"
     reason = {"paused": "пауза, причина в журнале", "succeeded": "партия завершена",
               "failed": "партия завершилась с ошибками", "quota": "ожидание квоты Kimi"}.get(status, status)
-    return (f"Локальная классификация промоутеров — {reason}\n"
+    label = os.environ.get("PROMOTER_ROLE_REPORT_LABEL", "Локальная").strip() or "Локальная"
+    return (f"{label} классификация промоутеров — {reason}\n"
             f"До прохода: {before.succeeded} из {after.total}\n"
             f"Обработано за проход: {processed}\n"
             f"Готово всего: {after.succeeded} из {after.total} ({percent:.1f}%)\n"

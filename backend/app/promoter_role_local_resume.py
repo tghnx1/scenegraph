@@ -41,7 +41,9 @@ def main() -> int:
     if len(set(args.run_id)) != len(args.run_id):
         parser.error("run IDs must be unique")
     url = os.environ["DATABASE_URL"]
-    if urlparse(url).hostname != "db":
+    hostname = urlparse(url).hostname
+    expected_host = os.environ.get("PROMOTER_ROLE_EXPECTED_DB_HOST", "").strip()
+    if hostname != "db" and (not expected_host or hostname != expected_host):
         raise SystemExit("local Compose database host 'db' is required")
     config = extraction_config_hash(EventTagExtractionConfig.from_env())
     with psycopg.connect(url) as connection:
@@ -53,6 +55,14 @@ def main() -> int:
                 raise SystemExit(f"run {run_id} not found")
             if row[0] == "succeeded":
                 continue
+            if row[0] == "failed":
+                fatal = connection.execute("""SELECT EXISTS(SELECT 1 FROM promoter_role_backfill_item
+                    WHERE run_id = %s AND status = 'failed'
+                    AND error_code IN ('provider_system_failure', 'system_failure'))""", (run_id,)).fetchone()[0]
+                connection.commit()
+                if fatal:
+                    print(json.dumps({"run_id": run_id, "status": "failed_system"}), flush=True)
+                    return 1
             if row[0] == "paused" and not wait_for_quota(connection, run_id):
                 print(json.dumps({"run_id": run_id, "status": "paused_non_quota"}), flush=True)
                 return 1

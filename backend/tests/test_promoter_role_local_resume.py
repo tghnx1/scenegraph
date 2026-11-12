@@ -43,3 +43,12 @@ def test_resume_rejects_nonlocal_database(monkeypatch):
     monkeypatch.setattr(resume.psycopg, "connect", lambda *_args: pytest.fail("must not connect"))
     with pytest.raises(SystemExit, match="local Compose database"):
         resume.main()
+
+
+def test_resume_allows_only_explicit_expected_host(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:password@production.example/db")
+    monkeypatch.setenv("PROMOTER_ROLE_EXPECTED_DB_HOST", "another.example")
+    monkeypatch.setattr("sys.argv", ["resume", "--run-id", "42"])
+    monkeypatch.setattr(resume.psycopg, "connect", lambda *_args: pytest.fail("must not connect"))
+    with pytest.raises(SystemExit, match="local Compose database"):
+        resume.main()
