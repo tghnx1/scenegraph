@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 from contextlib import contextmanager
@@ -28,6 +29,7 @@ from app.promoter_roles import role_input_hash, role_input_snapshot
 LOCK_KEY = 0x534750524F4C4553
 MAX_EVENTS = 1000
 MAX_ATTEMPTS = 3
+logger = logging.getLogger(__name__)
 
 
 def deterministic_response(event: EventRoleInput) -> RoleResponse | None:
@@ -283,6 +285,17 @@ def process_run(connection: Connection, run_id: int, current_config_hash: str, *
                 finish_item(connection, run_id, item.event_id, status="succeeded", input_hash=role_input_hash(source),
                             input_tokens=response.input_tokens, output_tokens=response.output_tokens)
                 connection.commit()
+                with connection.cursor() as cursor:
+                    cursor.execute("""
+                        SELECT count(*) FILTER (WHERE status = 'succeeded'), count(*),
+                               count(*) FILTER (WHERE status = 'failed')
+                        FROM promoter_role_backfill_item WHERE run_id = %s
+                    """, (run_id,))
+                    succeeded, total, failed = cursor.fetchone()
+                logger.info(
+                    "Promoter role backfill run=%s progress=%s/%s failed=%s event_id=%s",
+                    run_id, succeeded, total, failed, item.event_id,
+                )
             except RateLimitError:
                 _pause_for_quota(connection, run_id, item.event_id)
                 return "paused"
