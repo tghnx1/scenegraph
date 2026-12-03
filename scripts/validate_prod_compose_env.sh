@@ -15,10 +15,6 @@ required_variables=(
   OPENAI_API_KEY
   OPENAI_EMBEDDING_MODEL
   OPENAI_EMBEDDING_DIMENSIONS
-  AZURE_OPENAI_API_KEY
-  AZURE_OPENAI_ENDPOINT
-  AZURE_OPENAI_CHAT_API_VERSION
-  AZURE_OPENAI_EXTRACTION_DEPLOYMENT
   SUPERVISOR_TELEGRAM_BOT_TOKEN
   SUPERVISOR_TELEGRAM_ALLOWED_USER_IDS
   SUPERVISOR_TELEGRAM_CHAT_IDS
@@ -96,6 +92,26 @@ assert recommendations["PROMOTER_ROLE_SHADOW_USER_IDS"] == "42"
 assert recommendations["EXTRACTION_PROVIDER"] == "kimi_code"
 assert recommendations["KIMI_EXTRACTION_MODEL"] == "compose-validation-model"
 print("PASS recommendation worker receives opt-in shadow settings")
+PY
+
+openrouter_env="$temp_dir/openrouter.env"
+sed '/^AZURE_OPENAI_/d' "$complete_env" >"$openrouter_env"
+cat >>"$openrouter_env" <<'EOF'
+LLM_API_KEY=sk-or-v1-compose-test
+EOF
+run_compose_config "$openrouter_env" --format json >"$temp_dir/openrouter.json"
+python3 - "$temp_dir/openrouter.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    config = json.load(stream)
+for service in ("backend", "promoter-role-worker", "ingestion-runner",
+                "coverage-worker", "coverage-reconcile-worker", "recommendation-worker"):
+    environment = config["services"][service]["environment"]
+    assert environment["LLM_API_KEY"] == "sk-or-v1-compose-test", service
+    assert not environment.get("AZURE_OPENAI_API_KEY"), service
+print("PASS one OpenRouter key reaches extraction services without Azure credentials")
 PY
 
 for variable in "${required_variables[@]}"; do

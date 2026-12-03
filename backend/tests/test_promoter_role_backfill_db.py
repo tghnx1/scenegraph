@@ -79,6 +79,43 @@ def database():
             connection.commit()
 
 
+def test_provider_transfer_keeps_completed_items_and_old_provenance(database):
+    from app.promoter_role_provider_switch import transfer_run
+
+    # Given a partially completed run on the old provider.
+    old = backfill.create_run(database, (1, 2), "old-provider")
+    database.execute("UPDATE promoter_role_backfill_item SET status = 'succeeded' WHERE run_id = %s AND event_id = 1", (old,))
+    database.commit()
+    # When the remaining work is moved under the worker lock.
+    with backfill.worker_lock(database):
+        replacements = transfer_run(database, old, "new-provider")
+        database.commit()
+    # Then only unfinished work is queued with the new provenance.
+    assert len(replacements) == 1
+    assert database.execute("SELECT event_id FROM promoter_role_backfill_item WHERE run_id = %s", (replacements[0],)).fetchall() == [(2,)]
+    assert database.execute("SELECT config_hash FROM promoter_role_backfill_run WHERE id = %s", (old,)).fetchone() == ("old-provider",)
+    with pytest.raises(ValueError, match="transferred"):
+        backfill.resume_run(database, old, "old-provider")
+
+
+def test_provider_transfer_is_idempotent(database):
+    from app.promoter_role_provider_switch import transfer_run
+
+    # Given a run already transferred once.
+    old = backfill.create_run(database, (1, 2), "old-provider")
+    database.commit()
+    with backfill.worker_lock(database):
+        expected = transfer_run(database, old, "new-provider")
+        database.commit()
+    # When the same transfer is requested again.
+    with backfill.worker_lock(database):
+        actual = transfer_run(database, old, "new-provider")
+        database.commit()
+    # Then no duplicate work is created.
+    assert actual == expected
+    assert database.execute("SELECT count(*) FROM promoter_role_backfill_run").fetchone()[0] == 2
+
+
 def test_resume_does_not_repeat_completed_events(database, monkeypatch):
     calls = []
 

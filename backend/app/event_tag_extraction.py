@@ -9,6 +9,12 @@ from typing import Any, Literal
 
 from openai import AzureOpenAI, OpenAI
 from psycopg import Connection
+from app.extraction_provider import (
+    provider_client,
+    provider_model,
+    provider_name,
+    provider_reasoning_effort,
+)
 
 from app.artist_tag_extraction import (
     create_chat_completion,
@@ -86,35 +92,15 @@ class EventTagExtractionConfig:
 
     @classmethod
     def from_env(cls) -> "EventTagExtractionConfig":
-        provider = os.environ.get("EXTRACTION_PROVIDER", "azure").strip().lower()
-        if provider not in {"azure", "moonshot", "kimi_code"}:
-            raise ValueError("EXTRACTION_PROVIDER must be azure, moonshot, or kimi_code")
-        model_name = (
-            _required_env(
-                "MOONSHOT_EXTRACTION_MODEL"
-                if provider == "moonshot"
-                else "KIMI_EXTRACTION_MODEL"
-            )
-            if provider in {"moonshot", "kimi_code"}
-            else _required_env("AZURE_OPENAI_EXTRACTION_DEPLOYMENT")
-        )
+        provider = provider_name()
+        model_name = provider_model(provider)
         return cls(
             model=model_name,
             max_text_chars=int(_required_env("EVENT_TAG_EXTRACTION_MAX_TEXT_CHARS")),
             max_tags=int(_required_env("EVENT_TAG_EXTRACTION_MAX_TAGS")),
             chunk_chars=int(_required_env("EVENT_TAG_EXTRACTION_CHUNK_CHARS")),
             provider=provider,
-            reasoning_effort=(
-                os.environ.get(
-                    "MOONSHOT_REASONING_EFFORT"
-                    if provider == "moonshot"
-                    else "KIMI_REASONING_EFFORT",
-                    "low",
-                ).strip()
-                or "low"
-            )
-            if provider in {"moonshot", "kimi_code"}
-            else "low",
+            reasoning_effort=provider_reasoning_effort(provider),
         )
 
     @property
@@ -130,30 +116,7 @@ def _required_env(name: str) -> str:
 
 
 def create_extraction_client(config: EventTagExtractionConfig | None = None) -> OpenAI | AzureOpenAI:
-    provider = config.provider if config else os.environ.get("EXTRACTION_PROVIDER", "azure").strip().lower()
-    if provider in {"moonshot", "kimi_code"}:
-        key_name = "MOONSHOT_API_KEY" if provider == "moonshot" else "KIMI_API_KEY"
-        if not os.environ.get(key_name):
-            raise RuntimeError(f"{key_name} must be set for {provider} tag extraction")
-        default_base_url = (
-            "https://api.moonshot.ai/v1"
-            if provider == "moonshot"
-            else "https://api.kimi.ai/coding/v1"
-        )
-        return OpenAI(
-            api_key=os.environ[key_name],
-            base_url=os.environ.get(
-                "MOONSHOT_BASE_URL" if provider == "moonshot" else "KIMI_BASE_URL",
-                default_base_url,
-            ),
-        )
-    if not os.environ.get("AZURE_OPENAI_API_KEY"):
-        raise RuntimeError("AZURE_OPENAI_API_KEY must be set for Azure tag extraction")
-    return AzureOpenAI(
-        api_key=os.environ["AZURE_OPENAI_API_KEY"],
-        azure_endpoint=_required_env("AZURE_OPENAI_ENDPOINT"),
-        api_version=_required_env("AZURE_OPENAI_CHAT_API_VERSION"),
-    )
+    return provider_client(config.provider if config else provider_name())
 
 
 def event_tag_extraction_text_hash(text: str) -> str:

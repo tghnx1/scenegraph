@@ -10,6 +10,14 @@ from typing import Any, Callable, Literal
 from openai import AzureOpenAI, OpenAI
 from psycopg import Connection
 
+from app.extraction_provider import (
+    provider_client,
+    provider_endpoint,
+    provider_key_name,
+    provider_model,
+    provider_name,
+    provider_reasoning_effort,
+)
 from app.style_tags import canonicalize_style_tags, extract_style_tags, suppress_parent_style_tags
 from app.text_profiles import normalize_biography_text, normalize_text, truncate_text
 
@@ -131,35 +139,23 @@ class TagExtractionConfig:
 
     @classmethod
     def from_env(cls) -> "TagExtractionConfig":
-        provider = os.environ.get("EXTRACTION_PROVIDER", "azure").strip().lower()
-        if provider not in {"azure", "moonshot", "kimi_code"}:
-            raise ValueError("EXTRACTION_PROVIDER must be azure, moonshot, or kimi_code")
-        if provider in {"moonshot", "kimi_code"}:
-            key_prefix = "MOONSHOT" if provider == "moonshot" else "KIMI"
-            model = _required_env(f"{key_prefix}_EXTRACTION_MODEL")
-            default_base_url = (
-                "https://api.moonshot.ai/v1"
-                if provider == "moonshot"
-                else "https://api.kimi.ai/coding/v1"
-            )
-            base_url = os.environ.get(f"{key_prefix}_BASE_URL", default_base_url).strip()
-            if not base_url:
-                raise ValueError("MOONSHOT_BASE_URL must be set")
+        provider = provider_name()
+        if provider != "azure":
+            model = provider_model(provider)
+            base_url = provider_endpoint(provider)
             return cls(
                 provider=provider,
                 model=model,
                 base_url=base_url,
-                reasoning_effort=os.environ.get(
-                    f"{key_prefix}_REASONING_EFFORT", "low"
-                ).strip() or "low",
+                reasoning_effort=provider_reasoning_effort(provider),
                 max_biography_chars=int(_required_env("ARTIST_TAG_EXTRACTION_MAX_BIO_CHARS")),
                 max_tags=int(_required_env("ARTIST_TAG_EXTRACTION_MAX_TAGS")),
                 chunk_chars=int(_required_env("ARTIST_TAG_EXTRACTION_CHUNK_CHARS")),
             )
         return cls(
             provider=provider,
-            model=_required_env("AZURE_OPENAI_EXTRACTION_DEPLOYMENT"),
-            azure_endpoint=_required_env("AZURE_OPENAI_ENDPOINT"),
+            model=provider_model(provider),
+            azure_endpoint=provider_endpoint(provider),
             api_version=_required_env("AZURE_OPENAI_CHAT_API_VERSION"),
             max_biography_chars=int(_required_env("ARTIST_TAG_EXTRACTION_MAX_BIO_CHARS")),
             max_tags=int(_required_env("ARTIST_TAG_EXTRACTION_MAX_TAGS")),
@@ -184,10 +180,14 @@ def tag_extraction_text_hash(text: str) -> str:
 
 def create_extraction_client(config: TagExtractionConfig) -> OpenAI | AzureOpenAI:
     if config.provider in {"moonshot", "kimi_code"}:
-        key_name = "MOONSHOT_API_KEY" if config.provider == "moonshot" else "KIMI_API_KEY"
+        key_name = provider_key_name(config.provider)
         if not os.environ.get(key_name):
             raise RuntimeError(f"{key_name} must be set for {config.provider} tag extraction")
         return OpenAI(api_key=os.environ[key_name], base_url=config.base_url)
+    if config.provider == "openrouter":
+        return provider_client(config.provider, config.base_url)
+    if os.environ.get("LLM_API_KEY", "").strip():
+        return provider_client(config.provider, config.azure_endpoint)
     if not os.environ.get("AZURE_OPENAI_API_KEY"):
         raise RuntimeError("AZURE_OPENAI_API_KEY must be set for Azure tag extraction")
     return AzureOpenAI(
@@ -563,7 +563,7 @@ def create_chat_completion(
     }
     if config.provider in {"moonshot", "kimi_code"}:
         request["reasoning_effort"] = config.reasoning_effort
-    else:
+    elif config.provider == "azure":
         request["temperature"] = 0
     response = client.chat.completions.create(**request)
     if usage_callback is not None:

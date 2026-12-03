@@ -20,6 +20,7 @@ from openai import APIConnectionError, APITimeoutError, InternalServerError, Ope
 
 from app.promoter_role_llm import InvalidRoleResponse, OrganizerCandidate, ProposedRole, RoleResponse, classify_with_llm
 from app.event_tag_extraction import EventTagExtractionConfig
+from app.extraction_provider import provider_endpoint
 from app.promoter_role_store import EventInputChanged, load_event_input, save_llm_roles
 from app.promoter_roles import CLASSIFIER_VERSION, EventRoleInput, classify_explicit_presenter, normalize_name, venue_name_matches
 from app.promoter_roles import role_input_hash, role_input_snapshot
@@ -75,7 +76,10 @@ def config_hash(provider: str, model: str, reasoning_effort: str, endpoint: str 
 
 def extraction_config_hash(config: EventTagExtractionConfig) -> str:
     """Bind resumable work to provider endpoint and model, without storing credentials."""
-    if config.provider == "kimi_code":
+    if config.provider == "openrouter" or os.environ.get("LLM_BASE_URL", "").strip():
+        endpoint = provider_endpoint(config.provider)
+        api_version = os.environ.get("AZURE_OPENAI_CHAT_API_VERSION", "") if config.provider == "azure" else ""
+    elif config.provider == "kimi_code":
         endpoint = os.environ.get("KIMI_BASE_URL", "https://api.kimi.ai/coding/v1")
         api_version = ""
     elif config.provider == "moonshot":
@@ -127,10 +131,12 @@ def create_run(connection: Connection, event_ids: tuple[int, ...], current_confi
 def resume_run(connection: Connection, run_id: int, current_config_hash: str) -> None:
     """Resume only the original model and rule version, retaining completed work."""
     with connection.cursor() as cursor:
-        cursor.execute("SELECT classifier_version, config_hash, status FROM promoter_role_backfill_run WHERE id = %s FOR UPDATE", (run_id,))
+        cursor.execute("SELECT classifier_version, config_hash, status, scope FROM promoter_role_backfill_run WHERE id = %s FOR UPDATE", (run_id,))
         row = cursor.fetchone()
         if row is None:
             raise LookupError("classification run not found")
+        if "superseded_by" in row[3]:
+            raise ValueError("classification run transferred to another provider; use its replacement runs")
         if row[0] != CLASSIFIER_VERSION or row[1] != current_config_hash:
             raise ValueError("classification configuration changed; create a new run")
         if row[2] == "succeeded":
