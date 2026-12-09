@@ -2,11 +2,13 @@ import json
 
 import pytest
 
+from app.event_tag_extraction import EventTagExtractionConfig
 from app.promoter_role_llm import InvalidRoleResponse, classify_with_llm, parse_role_response
 from app.promoter_roles import EventRoleInput, PromoterProfile
 
 
 EVENT = EventRoleInput(1, "Romantic Fiction & 8MM present Lila", "", 1, "8MM", (PromoterProfile(4, "8MM"),))
+CONFIG = EventTagExtractionConfig(model="test-model", max_text_chars=7000, max_tags=12, chunk_chars=800, provider="openrouter")
 
 
 def test_valid_role_evidence_is_retained():
@@ -62,8 +64,7 @@ def test_punctuation_only_candidate_is_rejected():
 def test_model_path_uses_ingestion_configuration_and_validates_response(monkeypatch):
     from app import promoter_role_llm
 
-    config = object()
-    monkeypatch.setattr(promoter_role_llm.EventTagExtractionConfig, "from_env", lambda: config)
+    monkeypatch.setattr(promoter_role_llm.EventTagExtractionConfig, "from_env", lambda: CONFIG)
     monkeypatch.setattr(promoter_role_llm, "create_extraction_client", lambda received: received)
     monkeypatch.setattr(promoter_role_llm, "create_chat_completion", lambda client, **kwargs: json.dumps({"roles": [{"promoter_id": 4, "role": "both", "confidence": 1, "evidence": "8MM present"}]}))
     assert classify_with_llm(EVENT).roles[0].role == "both"
@@ -73,7 +74,7 @@ def test_invalid_model_json_retries_once_then_accepts_valid_response(monkeypatch
     from app import promoter_role_llm
 
     outputs = iter(['invalid', json.dumps({"roles": [{"promoter_id": 4, "role": "both", "confidence": 1, "evidence": "8MM present"}]})])
-    monkeypatch.setattr(promoter_role_llm.EventTagExtractionConfig, "from_env", lambda: object())
+    monkeypatch.setattr(promoter_role_llm.EventTagExtractionConfig, "from_env", lambda: CONFIG)
     monkeypatch.setattr(promoter_role_llm, "create_extraction_client", lambda received: received)
     monkeypatch.setattr(promoter_role_llm, "create_chat_completion", lambda client, **kwargs: next(outputs))
     assert classify_with_llm(EVENT).roles[0].role == "both"
@@ -83,7 +84,7 @@ def test_invalid_model_json_has_bounded_retry(monkeypatch):
     from app import promoter_role_llm
 
     calls = []
-    monkeypatch.setattr(promoter_role_llm.EventTagExtractionConfig, "from_env", lambda: object())
+    monkeypatch.setattr(promoter_role_llm.EventTagExtractionConfig, "from_env", lambda: CONFIG)
     monkeypatch.setattr(promoter_role_llm, "create_extraction_client", lambda received: received)
     monkeypatch.setattr(promoter_role_llm, "create_chat_completion", lambda client, **kwargs: calls.append(1) or "invalid")
     with pytest.raises(InvalidRoleResponse):
@@ -95,7 +96,7 @@ def test_usage_includes_invalid_response_retry(monkeypatch):
     from app import promoter_role_llm
 
     outputs = iter(['invalid', json.dumps({"roles": [{"promoter_id": 4, "role": "both", "confidence": 1, "evidence": "8MM present"}]})])
-    monkeypatch.setattr(promoter_role_llm.EventTagExtractionConfig, "from_env", lambda: object())
+    monkeypatch.setattr(promoter_role_llm.EventTagExtractionConfig, "from_env", lambda: CONFIG)
     monkeypatch.setattr(promoter_role_llm, "create_extraction_client", lambda received: received)
 
     def complete(client, **kwargs):
@@ -110,7 +111,7 @@ def test_usage_includes_invalid_response_retry(monkeypatch):
 def test_usage_is_retained_when_both_responses_fail_validation(monkeypatch):
     from app import promoter_role_llm
 
-    monkeypatch.setattr(promoter_role_llm.EventTagExtractionConfig, "from_env", lambda: object())
+    monkeypatch.setattr(promoter_role_llm.EventTagExtractionConfig, "from_env", lambda: CONFIG)
     monkeypatch.setattr(promoter_role_llm, "create_extraction_client", lambda received: received)
 
     def complete(client, **kwargs):
@@ -131,7 +132,7 @@ def test_retry_explains_safe_validation_reason(monkeypatch):
                                           "evidence": "made-up text"}]}),
                     json.dumps({"roles": [{"promoter_id": 4, "role": "both", "confidence": 1,
                                           "evidence": "8MM present"}]})])
-    monkeypatch.setattr(promoter_role_llm.EventTagExtractionConfig, "from_env", lambda: object())
+    monkeypatch.setattr(promoter_role_llm.EventTagExtractionConfig, "from_env", lambda: CONFIG)
     monkeypatch.setattr(promoter_role_llm, "create_extraction_client", lambda received: received)
 
     def complete(client, **kwargs):
@@ -151,7 +152,7 @@ def test_retry_can_omit_candidate_without_supported_name(monkeypatch):
     invalid = {"roles": [role], "candidates": [{"name": "Other", "confidence": 1, "evidence": "8MM present"}]}
     outputs = iter([json.dumps(invalid), json.dumps({"roles": [role], "candidates": []})])
     prompts = []
-    monkeypatch.setattr(promoter_role_llm.EventTagExtractionConfig, "from_env", lambda: object())
+    monkeypatch.setattr(promoter_role_llm.EventTagExtractionConfig, "from_env", lambda: CONFIG)
     monkeypatch.setattr(promoter_role_llm, "create_extraction_client", lambda config: config)
 
     def complete(client, **kwargs):
@@ -168,7 +169,7 @@ def test_bad_role_evidence_after_retry_becomes_unknown(monkeypatch):
 
     raw = json.dumps({"roles": [{"promoter_id": 4, "role": "both", "confidence": 1,
                                  "evidence": "made-up text"}]})
-    monkeypatch.setattr(promoter_role_llm.EventTagExtractionConfig, "from_env", lambda: object())
+    monkeypatch.setattr(promoter_role_llm.EventTagExtractionConfig, "from_env", lambda: CONFIG)
     monkeypatch.setattr(promoter_role_llm, "create_extraction_client", lambda received: received)
     monkeypatch.setattr(promoter_role_llm, "create_chat_completion", lambda *args, **kwargs: raw)
     role = classify_with_llm(EVENT).roles[0]
