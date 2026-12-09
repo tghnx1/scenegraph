@@ -549,6 +549,7 @@ def create_chat_completion(
     config: TagExtractionConfig,
     instructions: str | None = None,
     usage_callback: Callable[[int | None, int | None], None] | None = None,
+    max_tokens: int | None = None,
 ) -> str:
     if client is None:
         raise RuntimeError("Chat completions extraction requires a client")
@@ -565,6 +566,8 @@ def create_chat_completion(
         request["reasoning_effort"] = config.reasoning_effort
     elif config.provider == "azure":
         request["temperature"] = 0
+    if max_tokens is not None:
+        request["max_tokens"] = max_tokens
     response = client.chat.completions.create(**request)
     if usage_callback is not None:
         usage = response.usage

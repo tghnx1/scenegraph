@@ -75,8 +75,15 @@ def classify_with_llm(event: EventRoleInput) -> RoleResponse:
             + ("A previous candidate name was not contained in its evidence. Omit any candidate without an exact supporting quote; an empty candidates array is valid. " if previous_reason == "candidate name not supported by evidence" else "")
             + "When unsure use unknown with the exact promoter name as evidence."
         )
-        response = create_chat_completion(client, prompt=prompt + retry_hint, config=config, instructions=instructions,
-                                          usage_callback=lambda incoming, outgoing: usage.append((incoming, outgoing)))
+        # OpenRouter reserves credits against the requested output ceiling.
+        response = create_chat_completion(
+            client,
+            prompt=prompt + retry_hint,
+            config=config,
+            instructions=instructions,
+            usage_callback=lambda incoming, outgoing: usage.append((incoming, outgoing)),
+            max_tokens=8192 if config.provider == "openrouter" else None,
+        )
         try:
             result = parse_role_response(response, event, allow_unknown_evidence=attempt == 1)
             incoming = sum(item[0] for item in usage if item[0] is not None) if len(usage) == attempt + 1 and all(item[0] is not None for item in usage) else None

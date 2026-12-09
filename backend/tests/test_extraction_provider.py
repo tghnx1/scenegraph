@@ -34,7 +34,7 @@ def test_generic_openrouter_key_overrides_pinned_legacy_provider(extraction_env)
     # Then they agree on the new provider and default model.
     assert (event.provider, event.model) == (artist.provider, artist.model)
     assert event.provider == "openrouter"
-    assert event.model.startswith("google/")
+    assert event.model == "deepseek/deepseek-v4.1-flash"
     assert artist.base_url == "https://openrouter.ai/api/v1"
 
 
@@ -55,7 +55,7 @@ def test_openrouter_custom_model_reaches_sdk_request(extraction_env):
     # When a real SDK client serializes and sends a completion.
     with create_extraction_client(config) as original:
         with original.with_options(http_client=httpx.Client(transport=httpx.MockTransport(respond))) as client:
-            result = create_chat_completion(client, prompt="example", config=config)
+            result = create_chat_completion(client, prompt="example", config=config, max_tokens=8192)
     # Then authentication, route, model and structured output use OpenRouter conventions.
     assert result == '{"tags":[]}'
     assert str(requests[0].url) == "https://openrouter.ai/api/v1/chat/completions"
@@ -63,6 +63,7 @@ def test_openrouter_custom_model_reaches_sdk_request(extraction_env):
     body = json.loads(requests[0].content)
     assert body["model"] == "test/custom-model"
     assert body["response_format"] == {"type": "json_object"}
+    assert body["max_tokens"] == 8192
     assert "reasoning_effort" not in body
 
 
