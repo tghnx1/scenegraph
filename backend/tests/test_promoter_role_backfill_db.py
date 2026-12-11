@@ -10,7 +10,7 @@ from uuid import uuid4
 import psycopg
 import pytest
 import httpx
-from openai import PermissionDeniedError, RateLimitError
+from openai import APIStatusError, PermissionDeniedError, RateLimitError
 from psycopg import sql
 
 from app import promoter_role_backfill as backfill
@@ -133,6 +133,40 @@ def test_resume_does_not_repeat_completed_events(database, monkeypatch):
     assert calls == [1, 2, 2]
     rows = database.execute("SELECT event_id, status, attempts FROM promoter_role_backfill_item ORDER BY event_id").fetchall()
     assert rows == [(1, "succeeded", 1), (2, "succeeded", 2)]
+
+
+def test_worker_resumes_after_provider_payment_pause(database, monkeypatch):
+    first = backfill.create_run(database, (1,), "config")
+    second = backfill.create_run(database, (2,), "config")
+    database.commit()
+
+    def payment_required(_event):
+        response = httpx.Response(402, request=httpx.Request("POST", "https://example.invalid"))
+        raise APIStatusError("payment required", response=response, body=None)
+
+    monkeypatch.setattr(backfill, "classify_with_llm", payment_required)
+    assert process_next(database, "config") == "paused"
+    assert database.execute(
+        "SELECT status, attempts, error_code FROM promoter_role_backfill_item WHERE run_id = %s", (first,),
+    ).fetchone() == ("pending", 0, "provider_payment_required")
+    assert process_next(database, "config") is None
+    assert database.execute(
+        "SELECT status FROM promoter_role_backfill_run WHERE id = %s", (second,),
+    ).fetchone() == ("queued",)
+
+    database.execute(
+        "UPDATE promoter_role_backfill_run SET updated_at = now() - interval '1 hour' WHERE id = %s", (first,),
+    )
+    database.commit()
+    monkeypatch.setattr(
+        backfill, "classify_with_llm",
+        lambda event: RoleResponse((ProposedRole(event.event_id, "organizer", 1, "presents"),), ()),
+    )
+    assert process_next(database, "config") == "succeeded"
+    assert process_next(database, "config") == "succeeded"
+    assert database.execute(
+        "SELECT status, attempts, error_code FROM promoter_role_backfill_item ORDER BY run_id",
+    ).fetchall() == [("succeeded", 1, None), ("succeeded", 1, None)]
 
 
 def test_config_change_cannot_resume(database):

@@ -9,20 +9,37 @@ import time
 import psycopg
 
 from app.event_tag_extraction import EventTagExtractionConfig
-from app.promoter_role_backfill import BackfillBusy, extraction_config_hash, process_run
+from app.promoter_role_backfill import (
+    PROVIDER_PAYMENT_REQUIRED,
+    BackfillBusy,
+    extraction_config_hash,
+    process_run,
+)
 from app.promoter_roles import CLASSIFIER_VERSION
 
 logger = logging.getLogger(__name__)
 
 
 def process_next(connection: psycopg.Connection, current_hash: str) -> str | None:
-    """Process one compatible queued or interrupted bounded run, if present."""
+    """Process the next compatible run, waiting on a pending provider payment pause."""
     with connection.cursor() as cursor:
         cursor.execute("""
-            SELECT id FROM promoter_role_backfill_run
-            WHERE status IN ('queued', 'running') AND classifier_version = %s AND config_hash = %s
-            ORDER BY CASE WHEN status = 'running' THEN 0 ELSE 1 END, id LIMIT 1
-        """, (CLASSIFIER_VERSION, current_hash))
+            WITH next_run AS (
+                SELECT run.id, run.status, run.updated_at
+                FROM promoter_role_backfill_run AS run
+                WHERE run.classifier_version = %s AND run.config_hash = %s
+                  AND (run.status IN ('queued', 'running') OR (
+                      run.status = 'paused' AND EXISTS (
+                          SELECT 1 FROM promoter_role_backfill_item AS item
+                          WHERE item.run_id = run.id AND item.status = 'pending' AND item.error_code = %s
+                      )
+                  ))
+                ORDER BY CASE run.status WHEN 'running' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, run.id
+                LIMIT 1
+            )
+            SELECT id FROM next_run
+            WHERE status <> 'paused' OR updated_at <= now() - interval '30 minutes'
+        """, (CLASSIFIER_VERSION, current_hash, PROVIDER_PAYMENT_REQUIRED))
         row = cursor.fetchone()
     connection.commit()
     if row is None:

@@ -17,7 +17,7 @@ from typing import Iterator
 
 from psycopg import Connection
 from psycopg.types.json import Jsonb
-from openai import APIConnectionError, APITimeoutError, InternalServerError, OpenAIError, PermissionDeniedError, RateLimitError
+from openai import APIConnectionError, APITimeoutError, InternalServerError, APIStatusError, OpenAIError, PermissionDeniedError, RateLimitError
 
 from app.promoter_role_llm import InvalidRoleResponse, OrganizerCandidate, ProposedRole, RoleResponse, classify_with_llm
 from app.event_tag_extraction import EventTagExtractionConfig
@@ -29,6 +29,7 @@ from app.promoter_roles import role_input_hash, role_input_snapshot
 LOCK_KEY = 0x534750524F4C4553
 MAX_EVENTS = 1000
 MAX_ATTEMPTS = 3
+PROVIDER_PAYMENT_REQUIRED = "provider_payment_required"
 logger = logging.getLogger(__name__)
 
 
@@ -208,10 +209,12 @@ def _is_explicit_kimi_quota(error: PermissionDeniedError) -> bool:
             and ("usage limit" in message.lower() or "quota" in message.lower()))
 
 
-def _pause_for_quota(connection: Connection, run_id: int, event_id: int) -> None:
+def _pause_for_quota(
+    connection: Connection, run_id: int, event_id: int, *, error_code: str = "provider_quota",
+) -> None:
     connection.rollback()
-    finish_item(connection, run_id, event_id, status="pending", error_code="provider_quota")
-    # Quota exhaustion is not a failed attempt; a later invocation can resume.
+    finish_item(connection, run_id, event_id, status="pending", error_code=error_code)
+    # A provider refusal due to budget or quota does not use a classification attempt.
     with connection.cursor() as cursor:
         cursor.execute("UPDATE promoter_role_backfill_item SET attempts = attempts - 1 WHERE run_id = %s AND event_id = %s", (run_id, event_id))
     _finish_run(connection, run_id, "paused")
@@ -333,7 +336,11 @@ def process_run(connection: Connection, run_id: int, current_config_hash: str, *
                 _finish_run(connection, run_id, "failed")
                 connection.commit()
                 return "failed"
-            except OpenAIError:
+            except OpenAIError as error:
+                if isinstance(error, APIStatusError) and error.status_code == 402:
+                    _pause_for_quota(connection, run_id, item.event_id, error_code=PROVIDER_PAYMENT_REQUIRED)
+                    logger.warning("Promoter role backfill paused after provider HTTP 402 run=%s", run_id)
+                    return "paused"
                 connection.rollback()
                 finish_item(connection, run_id, item.event_id, status="failed", error_code="provider_system_failure")
                 _finish_run(connection, run_id, "failed")
